@@ -47,12 +47,21 @@ const double kArrowCleanMinAngle = 22.0;      // clean head is drawn within thes
 const double kArrowCleanMaxAngle = 42.0;
 
 // --- Closed shapes (ellipse, rectangle, triangle)
-const double kClosedRawGap = 0.40;        // start-end gap / path length, before trimming
-const double kClosedGap = 0.30;           // same, after trimming the overlap
+const double kClosedRawGap = 0.30;        // start-end gap / path length, before trimming
+const double kClosedGap = 0.20;           // same, after trimming the overlap
 const double kClosedMinKept = 0.60;       // trimming may not discard more than 25 %
 const double kClosedMinTurn = 1.25;        // total turning, in units of pi (one loop = 2)
 const double kClosedMaxTurn = 3.0;
 const double kClosedMinConvexity = 0.68;  // enclosed area / convex hull area
+
+// An open figure made of straight runs and square corners (three sides of a
+// box, an L with a tail) is neither: a round shape has no corners, and a box
+// or triangle that is missing most of a side is not one.
+const double kCornerArm = 0.045;          // arm used to measure a turn, / loop length
+const double kCornerDeg = 50.0;           // a turn sharper than this is a corner
+const int kEllipseMaxCorners = 1;         // more corners than this: not an ellipse
+const double kPolygonMaxGap = 0.18;       // start-end gap / loop length for a box or triangle
+const double kEllipseMaxGap = 0.60;       // start-end gap / the ellipse's width (a hairpin is open across all of it)
 
 const double kEllipseRms = 0.140;         // rms of |r - 1| on the unit ellipse
 const double kEllipseMax = 0.340;
@@ -668,11 +677,33 @@ bool matchClosedShape(const std::vector<Vec> &p, double total, Shape *out) {
     double hullArea = std::fabs(signedArea(hull));
     if (hullArea <= 0 || std::fabs(area) < kClosedMinConvexity * hullArea) return false;
 
-    Candidate best = fitEllipse(loop, area);
-    Candidate rectangle = fitRectangle(loop, hull, area);
-    if (rectangle.score < best.score) best = rectangle;
-    Candidate triangle = fitTriangle(loop, hull, area);
-    if (triangle.score < best.score) best = triangle;
+    // Corners along the loop: places where it turns sharply over a short arm.
+    int n = (int)loop.size();
+    double loopLength = pathLength(loop);
+    int arm = std::max(2, (int)std::lround(kCornerArm * n));
+    int corners = 0;
+    bool inCorner = false;
+    for (int i = arm; i + arm < n; i++) {
+        Vec in = loop[i] - loop[i - arm], out = loop[i + arm] - loop[i];
+        double turn = std::fabs(std::atan2(cross(in, out), dot(in, out)));
+        bool sharp = turn > radians(kCornerDeg);
+        if (sharp && !inCorner) corners++;
+        inCorner = sharp;
+    }
+    bool gapTooWide = loopLength <= 0 || dist(loop.front(), loop.back()) > kPolygonMaxGap * loopLength;
+
+    Candidate best;
+    if (corners <= kEllipseMaxCorners) {
+        Candidate ellipse = fitEllipse(loop, area);
+        double width = 2 * std::min(ellipse.shape.radiusA, ellipse.shape.radiusB);
+        if (dist(loop.front(), loop.back()) <= kEllipseMaxGap * width) best = ellipse;
+    }
+    if (!gapTooWide) {
+        Candidate rectangle = fitRectangle(loop, hull, area);
+        if (rectangle.score < best.score) best = rectangle;
+        Candidate triangle = fitTriangle(loop, hull, area);
+        if (triangle.score < best.score) best = triangle;
+    }
     if (best.score > 1.0) return false;
     *out = best.shape;
     return true;
