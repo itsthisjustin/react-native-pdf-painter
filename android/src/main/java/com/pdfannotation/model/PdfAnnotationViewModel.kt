@@ -18,7 +18,9 @@ data class BrushSettings(
     val color: Color,
     val family: BrushFamily,
     val isEraser: Boolean = false,
-    val lineal: Boolean = false
+    val lineal: Boolean = false,
+    /** A highlighter only ever tidies to a straight line and is never smoothed */
+    val highlighter: Boolean = false
 )
 
 class PdfAnnotationViewModel(
@@ -134,7 +136,8 @@ class PdfAnnotationViewModel(
             this.parseColor(settings.getString("color")),
             family,
             isEraser = settings.getString("type") == "eraser",
-            lineal =  if (settings.hasKey("lineal")) settings.getBoolean("lineal") else false
+            lineal =  if (settings.hasKey("lineal")) settings.getBoolean("lineal") else false,
+            highlighter = settings.getString("type") == "highlighter"
         )
     }
 

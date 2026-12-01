@@ -38,6 +38,10 @@ class StrokeAuthoringState(
             var stroke = finishedStroke
             if (brushSettings?.lineal == true) {
                 stroke = stroke.applyLineal()
+            } else {
+                // Tidy shapes / steady handwriting, on the stroke as drawn (before it is
+                // moved into page coordinates)
+                stroke = StrokeRefinement.refine(stroke, inProgressStrokesView, linesOnly = brushSettings?.highlighter == true)
             }
             val batch = MutableStrokeInputBatch()
 

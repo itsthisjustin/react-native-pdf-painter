@@ -1,5 +1,6 @@
 package com.pdfannotation
 
+import com.pdfannotation.canvas.StrokeRefinement
 import com.facebook.react.bridge.ReadableMap
 import com.facebook.react.module.annotations.ReactModule
 import com.facebook.react.uimanager.SimpleViewManager
@@ -91,6 +92,19 @@ class PdfAnnotationViewManager : SimpleViewManager<PdfAnnotationView>(),
 
   override fun setIosDarkInk(view: PdfAnnotationView?, value: Boolean) {
     // NOOP, iOS only
+  }
+
+  override fun setIosFillView(view: PdfAnnotationView?, value: Boolean) {
+    // iOS only
+  }
+
+  // Named for iOS, where they began; Android honours them too (see StrokeRefinement)
+  override fun setIosShapeRecognition(view: PdfAnnotationView?, value: Boolean) {
+    StrokeRefinement.shapeRecognition = value
+  }
+
+  override fun setIosSmoothStrokes(view: PdfAnnotationView?, value: Boolean) {
+    StrokeRefinement.smoothStrokes = value
   }
 
   override fun undo(view: PdfAnnotationView?) {

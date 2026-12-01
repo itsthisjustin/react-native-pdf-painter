@@ -40,3 +40,6 @@
 -keepclassmembers,allowobfuscation class * {
  @com.google.gson.annotations.SerializedName <fields>;
 }
+
+# Stroke refinement: its native method is looked up by name
+-keep class com.pdfannotation.canvas.StrokeRefinerNative { *; }
