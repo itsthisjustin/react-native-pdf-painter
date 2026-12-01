@@ -115,6 +115,28 @@ using namespace facebook::react;
 
 // Aspect-fit of the current page in this view's bounds, inside PDFKit's page
 // margins: what scaleFactorForSizeToFit returns when the view overlaps no safe area.
+// The reader chose this zoom (as a multiple of the fit) rather than PDFKit
+// arriving at it: zoomed in, or zoomed out to see the page smaller. PDFKit's
+// own re-fit on a page turn lands a few percent under 1 (it subtracts the
+// safe area), which is not a choice and is put back to the fit.
+- (BOOL)readerChoseZoom {
+    return _userZoom > 1.01 || _userZoom < 0.90;
+}
+
+// How far out the reader may zoom: to half the size at which the whole page
+// is in view, so a page shown full bleed can still be seen entire, and smaller.
+- (CGFloat)minimumScaleForFit:(CGFloat)fit {
+    PDFPage *page = _view.currentPage;
+    if (!page || fit <= 0) return fit;
+    CGRect box = [page boundsForBox:_view.displayBox];
+    BOOL quarterTurn = (page.rotation / 90) % 2 != 0;
+    CGFloat pw = quarterTurn ? box.size.height : box.size.width;
+    CGFloat ph = quarterTurn ? box.size.width : box.size.height;
+    if (pw <= 0 || ph <= 0 || self.bounds.size.width <= 0 || self.bounds.size.height <= 0) return fit;
+    CGFloat whole = MIN(self.bounds.size.width / pw, self.bounds.size.height / ph);
+    return MIN(fit, whole) * 0.5;
+}
+
 - (CGFloat)boundsFit {
     PDFPage *page = _view.currentPage;
     if (!page) return 0;
@@ -172,25 +194,6 @@ using namespace facebook::react;
     for (UIView *sub in view.subviews) [self centerPagesIn:sub];
 }
 
-// A page taller than the view (zoomed in, or shown full bleed) opens at its top,
-// like turning to a new page of a book. PDFKit otherwise leaves a freshly turned
-// page wherever its scroll view happened to start, which read as "panned down".
-+ (void)scrollPagesToTopIn:(UIView *)view {
-    if ([view isKindOfClass:[UIScrollView class]]) {
-        UIScrollView *scroll = (UIScrollView *)view;
-        UIView *page = [scroll.delegate respondsToSelector:@selector(viewForZoomingInScrollView:)]
-            ? [scroll.delegate viewForZoomingInScrollView:scroll] : nil;
-        if (page && page.superview == scroll) {
-            if (scroll.contentSize.height > scroll.bounds.size.height + 0.5) {
-                CGFloat x = MAX(0, (scroll.contentSize.width - scroll.bounds.size.width) / 2);
-                [scroll setContentOffset:CGPointMake(x, -scroll.adjustedContentInset.top) animated:NO];
-            }
-            return;
-        }
-    }
-    for (UIView *sub in view.subviews) [self scrollPagesToTopIn:sub];
-}
-
 + (void)disableSafeAreaInsets:(UIView *)view {
     view.insetsLayoutMarginsFromSafeArea = NO;
     if ([view isKindOfClass:[UIScrollView class]]) {
@@ -219,34 +222,18 @@ using namespace facebook::react;
     // its ink, in fixed table coordinates, stayed put. Also re-fits on resizes
     // (a Duo unfolding, rotation, a split pane). A reader's zoom is kept
     // relative to the fit.
-    [self holdPageAtFitSoon];
-    [self emitPageRectSoon];
-}
-
-// PDFKit re-fits on its own whenever it shows a new page, using its
-// safe-area-reduced fit, and each page gets a fresh internal scroll view that
-// insets by the safe area again: a journal page shrank ~5% the first time it
-// was turned. Everything layoutSubviews pins (insets, fit, centering) has to be
-// pinned again then, so run it again: now, and once more after PDFKit has had
-// time to create and lay out the new page's views.
-- (void)relayoutSoon {
-    dispatch_async(dispatch_get_main_queue(), ^{ [self setNeedsLayout]; });
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.12 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        [self setNeedsLayout];
-    });
-}
-
-- (void)holdPageAtFitSoon {
-    dispatch_async(dispatch_get_main_queue(), ^{
-        if (!self->_view.document || !self->_view.currentPage) return;
+    if (_view.document && _view.currentPage) {
         CGFloat fit = [self boundsFit];
-        CGFloat zoom = self->_userZoom > 1.01 ? self->_userZoom : 1.0;
-        CGFloat target = MIN(fit * zoom, self->_view.maxScaleFactor);
-        if (fit > 0 && fabs(self->_view.scaleFactor - target) > 0.0005) {
-            self->_view.minScaleFactor = fit;
-            self->_view.scaleFactor = target;
+        CGFloat zoom = [self readerChoseZoom] ? _userZoom : 1.0;
+        CGFloat target = MIN(fit * zoom, _view.maxScaleFactor);
+        if (fit > 0 && fabs(_view.scaleFactor - target) > 0.0005) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                self->_view.minScaleFactor = [self minimumScaleForFit:fit];
+                self->_view.scaleFactor = target;
+            });
         }
-    });
+    }
+    [self emitPageRectSoon];
 }
 
 // Lets JS place overlays exactly on the page instead of guessing PDFKit's
@@ -712,15 +699,19 @@ using namespace facebook::react;
     if (index == _zoomPageIndex && fit > 0) {
         _userZoom = _view.scaleFactor / fit;
     }
-    // A scale below the reader's zoom is PDFKit re-fitting, not the reader
-    if (_userZoom <= 1.01) [self relayoutSoon];
     [self emitPageRectSoon];
 }
 
 - (void)handlePageChange:(NSNotification *)notification {
     NSUInteger index = [_view.document indexForPage:_view.currentPage];
     _zoomPageIndex = (NSInteger)index;
-    [self relayoutSoon];
+    if ([self readerChoseZoom]) {
+        CGFloat zoom = _userZoom;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            CGFloat fit = [self boundsFit];
+            if (fit > 0) self->_view.scaleFactor = MIN(fit * zoom, self->_view.maxScaleFactor);
+        });
+    }
     PdfAnnotationViewEventEmitter::OnPageChange event = PdfAnnotationViewEventEmitter::OnPageChange{(int)index};
     if (_eventEmitter != nullptr) {
        std::dynamic_pointer_cast<const PdfAnnotationViewEventEmitter>(_eventEmitter)
@@ -729,10 +720,6 @@ using namespace facebook::react;
     // New pages bring freshly created overlay canvases and recognizers.
     dispatch_async(dispatch_get_main_queue(), ^{
         [self refreshPencilTouchFiltering];
-    });
-    // After the new page has been laid out and held at its fit or the reader's zoom
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.16 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        [PdfAnnotationView scrollPagesToTopIn:self->_view];
     });
     [self emitPageRectSoon];
 }
@@ -760,7 +747,7 @@ using namespace facebook::react;
         });
 
         CGFloat loadFit = [self boundsFit] > 0 ? [self boundsFit] : _view.scaleFactorForSizeToFit;
-        _view.minScaleFactor = loadFit;
+        _view.minScaleFactor = [self minimumScaleForFit:loadFit];
         _view.maxScaleFactor = 4.0;
         _view.scaleFactor = loadFit;
         dispatch_async(dispatch_get_main_queue(), ^{
