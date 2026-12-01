@@ -6,10 +6,11 @@ NS_ASSUME_NONNULL_BEGIN
 // PencilKit glue for the two Apple Pencil refinements (the geometry itself
 // lives in StrokeRefiner.{h,mm}):
 //
-//   shapeRecognitionEnabled  "draw and hold": a stroke finished with the pen
-//                            resting at its end is replaced by a clean line,
-//                            arrow, ellipse, rectangle or triangle if it
-//                            confidently is one. Undo brings back the
+//   shapeRecognitionEnabled  a finished stroke that is a line, arrow, ellipse,
+//                            rectangle or triangle is replaced by a clean
+//                            one. Strokes the size of handwriting are only
+//                            looked at when the pen rested at their end
+//                            ("draw and hold"). Undo brings back the
 //                            hand-drawn stroke.
 //   smoothStrokesEnabled     a light clean-up of every finished pen stroke.
 //

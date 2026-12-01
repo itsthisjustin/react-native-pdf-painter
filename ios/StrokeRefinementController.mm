@@ -12,9 +12,13 @@ using namespace StrokeRefiner;
 // --- Hold-to-snap ----------------------------------------------------------
 // The pen counts as resting while the path stays within this distance (screen
 // points) of where it was lifted...
-static const double kHoldRadiusPt = 2.5;
-// ...and a rest at least this long (seconds) asks for shape recognition.
-static const double kHoldMinDuration = 0.45;
+static const double kHoldRadiusPt = 5.0;
+// ...and a rest at least this long (seconds) asks for shape recognition
+// whatever the stroke's size.
+static const double kHoldMinDuration = 0.30;
+// Without a rest, only strokes whose bounding box is at least this far
+// across (screen points) are looked at: larger than handwriting.
+static const double kUnheldMinDiagonalPt = 48.0;
 
 // --- Sampling --------------------------------------------------------------
 // Spacing (screen points) at which a stroke is sampled for classification
@@ -265,13 +269,16 @@ static BOOL SRSameStroke(PKStroke *a, PKStroke *b) {
             // own undo registration for the hand-drawn stroke is closed, so
             // the swap is an undo step of its own: one Undo brings back the
             // hand-drawn stroke, a second removes it (as Notes does).
+            // Registered now, in the hand-drawn stroke's own undo step: the
+            // swap below costs PencilKit its undo for that stroke.
+            [self registerUndoFrom:stroke to:nil inCanvas:canvasView];
             __weak StrokeRefinementController *weakSelf = self;
             __weak PKCanvasView *weakCanvas = canvasView;
             dispatch_async(dispatch_get_main_queue(), ^{
                 StrokeRefinementController *strongSelf = weakSelf;
                 PKCanvasView *canvas = weakCanvas;
                 if (!strongSelf || !canvas || !strongSelf.shapeRecognitionEnabled) return;
-                [strongSelf replaceLastStroke:stroke with:shapeStroke inCanvas:canvas isCleanUp:NO];
+                [strongSelf changeLastStroke:stroke to:shapeStroke undoTo:stroke inCanvas:canvas];
             });
             return NO;
         }
@@ -285,7 +292,7 @@ static BOOL SRSameStroke(PKStroke *a, PKStroke *b) {
         }
         PKStroke *cleanStroke = [self strokeLike:stroke withSamples:smoothed.samples];
         _applying = YES;
-        BOOL replaced = [self replaceLastStroke:stroke with:cleanStroke inCanvas:canvasView isCleanUp:YES];
+        BOOL replaced = [self changeLastStroke:stroke to:cleanStroke undoTo:nil inCanvas:canvasView];
         _applying = NO;
         return replaced;
     }
@@ -321,9 +328,21 @@ static BOOL SRSameStroke(PKStroke *a, PKStroke *b) {
     }
 
     Hold hold = trailingHold(timed, kHoldRadiusPt * unit);
-    if (hold.duration < kHoldMinDuration) return nil;
+    BOOL held = hold.duration >= kHoldMinDuration;
+    if (!held) {
+        // No pause: the whole stroke is the shape, but only if it is clearly
+        // bigger than handwriting. Letters and digits are shapes too (o, 0,
+        // l, a dash), and writing must come out as written.
+        hold.startTime = timed.back().t;
+        double minX = samples[0].x, maxX = minX, minY = samples[0].y, maxY = minY;
+        for (const Sample &s : samples) {
+            minX = std::min(minX, s.x); maxX = std::max(maxX, s.x);
+            minY = std::min(minY, s.y); maxY = std::max(maxY, s.y);
+        }
+        if (std::hypot(maxX - minX, maxY - minY) < kUnheldMinDiagonalPt * unit) return nil;
+    }
 
-    // Classify what was drawn before the pen came to rest.
+    // Classify what was drawn (before the pen came to rest, if it did).
     Shape shape = recognizeShape(pointsBefore(samples, hold.startTime), unit, linesOnly);
     if (shape.kind == ShapeKind::None) return nil;
     std::vector<Vec> outline = shapeOutline(shape, kShapeSpacingPt * unit);
@@ -390,58 +409,56 @@ static BOOL SRSameStroke(PKStroke *a, PKStroke *b) {
     return [[PKStroke alloc] initWithInk:stroke.ink strokePath:path transform:stroke.transform mask:nil];
 }
 
-#pragma mark - Replacing the stroke, undoably
+#pragma mark - Changing the last stroke, undoably
 
-// Replaces the canvas's last stroke, `from`, with `to` — but only if `from`
-// really is still the last stroke. That check is what makes the registered
-// undo/redo actions safe to run at any later time: if the drawing has since
-// been cleared, reloaded or edited, they do nothing instead of resurrecting
-// stale ink.
+// Assigning a canvas a new drawing discards PencilKit's own undo for the
+// strokes in it, so every step that follows a refinement is registered here.
 //
-// Undo behaviour:
-//   Shape (isCleanUp NO)   The swap is its own undo step. Undo puts the
-//                          hand-drawn stroke back, Redo the shape.
-//   Clean-up (isCleanUp YES) The user should not need two Undos per stroke,
-//                          so undoing the clean-up also undoes the stroke
-//                          itself: either both sit in one undo group already
-//                          (registered during the same event), or the stroke
-//                          is undone right after. Redo brings back the
-//                          stroke as it was drawn.
-- (BOOL)replaceLastStroke:(PKStroke *)from with:(PKStroke *)to inCanvas:(PKCanvasView *)canvasView isCleanUp:(BOOL)isCleanUp {
+// One primitive: the canvas's last stroke `from` becomes `to`, where a nil
+// `from` appends and a nil `to` removes. It only acts if the drawing still
+// ends the way it expects, which makes the registered actions safe to run at
+// any later time: if the drawing has since been cleared, reloaded or edited
+// they do nothing instead of resurrecting stale ink. Undoing the step leaves
+// `undoTo` as the last stroke.
+//
+//   Clean-up  drawn > cleaned, undoTo nil: one Undo removes the stroke, as
+//             if nothing had been done to it; Redo brings back the cleaned
+//             stroke.
+//   Shape     "remove drawn" is registered when the shape is recognised and
+//             the swap a run-loop turn later, so they are two undo steps:
+//             Undo brings back the stroke as drawn, a second removes it (as
+//             Notes does).
+- (BOOL)changeLastStroke:(nullable PKStroke *)from to:(nullable PKStroke *)to undoTo:(nullable PKStroke *)undoTo inCanvas:(PKCanvasView *)canvasView {
     NSArray<PKStroke *> *strokes = canvasView.drawing.strokes;
-    if (!SRSameStroke(strokes.lastObject, from)) return NO;
-    NSMutableArray<PKStroke *> *replaced = [strokes mutableCopy];
-    replaced[replaced.count - 1] = to;
-
-    NSUndoManager *undoManager = canvasView.undoManager;
-    BOOL undoingCleanUp = isCleanUp && undoManager.isUndoing;
-    if (undoManager && !undoingCleanUp) {
-        [_undoManagers addObject:undoManager];
-        __weak PKCanvasView *weakCanvas = canvasView;
-        [undoManager registerUndoWithTarget:self handler:^(StrokeRefinementController *target) {
-            PKCanvasView *canvas = weakCanvas;
-            if (canvas) [target replaceLastStroke:to with:from inCanvas:canvas isCleanUp:isCleanUp];
-        }];
+    if (from) {
+        if (!SRSameStroke(strokes.lastObject, from)) return NO;
+    } else if (!to || SRSameStroke(strokes.lastObject, to)) {
+        return NO;
     }
+    NSMutableArray<PKStroke *> *changed = [strokes mutableCopy];
+    if (from) [changed removeLastObject];
+    if (to) [changed addObject:to];
 
-    canvasView.drawing = [[PKDrawing alloc] initWithStrokes:replaced];
+    [self registerUndoFrom:to to:undoTo inCanvas:canvasView];
+    canvasView.drawing = [[PKDrawing alloc] initWithStrokes:changed];
     // The assignment reaches the delegate as an ordinary drawing change;
     // keep the stroke count in step in case it was suppressed.
     StrokeRefinementCanvasState *state = [_states objectForKey:canvasView];
-    if (state) state.knownStrokeCount = replaced.count;
-
-    if (undoingCleanUp) {
-        // The hand-drawn stroke (`to`) is back. If PencilKit's own undo of
-        // that stroke was not part of the same undo group, undo it now.
-        __weak PKCanvasView *weakCanvas = canvasView;
-        dispatch_async(dispatch_get_main_queue(), ^{
-            PKCanvasView *canvas = weakCanvas;
-            NSUndoManager *manager = canvas.undoManager;
-            if (!canvas || !manager.canUndo || manager.isUndoing || manager.isRedoing) return;
-            if (SRSameStroke(canvas.drawing.strokes.lastObject, to)) [manager undo];
-        });
-    }
+    if (state) state.knownStrokeCount = changed.count;
     return YES;
+}
+
+// Registers "last stroke `from` becomes `to`" as the next thing Undo (or,
+// while undoing, Redo) does; running it registers its own reverse.
+- (void)registerUndoFrom:(nullable PKStroke *)from to:(nullable PKStroke *)to inCanvas:(PKCanvasView *)canvasView {
+    NSUndoManager *undoManager = canvasView.undoManager;
+    if (!undoManager) return;
+    [_undoManagers addObject:undoManager];
+    __weak PKCanvasView *weakCanvas = canvasView;
+    [undoManager registerUndoWithTarget:self handler:^(StrokeRefinementController *target) {
+        PKCanvasView *canvas = weakCanvas;
+        if (canvas) [target changeLastStroke:from to:to undoTo:from inCanvas:canvas];
+    }];
 }
 
 @end

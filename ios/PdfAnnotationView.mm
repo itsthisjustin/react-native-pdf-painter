@@ -34,6 +34,21 @@ using namespace facebook::react;
     CGFloat _userZoom;
     NSInteger _zoomPageIndex;
     CGRect _lastPageRect;
+    // Canvas mode: the React view can be far larger than the screen (a whole
+    // table) and is panned and zoomed by an ancestor transform. PencilKit
+    // allocates its render buffers at the canvas view's own size, so a canvas
+    // as big as the table cost gigabytes. The canvas view therefore only ever
+    // covers the part of _canvasHost that is on screen, scrolled and zoomed
+    // so its content stays where it belongs (see syncCanvasViewport).
+    UIView *_canvasHost;
+    CADisplayLink *_viewportLink;
+    BOOL _applyingViewport;
+    CGFloat _canvasZoom;
+    CGFloat _seenHostScale;
+    CFTimeInterval _hostScaleChangedAt;
+    CGRect _appliedVisible;
+    CGFloat _appliedZoom;
+    CGPoint _wantedCanvasOffset;
 }
 
 // Never recycle: Fabric deletes-then-creates in one commit and hands the new
@@ -173,6 +188,7 @@ using namespace facebook::react;
     // overlap with the inner screen's safe area and pushed the page down.
     [PdfAnnotationView disableSafeAreaInsets:_view];
     [PdfAnnotationView removeEditMenu:_canvasView];
+    [self syncCanvasViewport];
     [self loadCanvasDrawingIfReady];
     // PDFKit creates gesture recognizers lazily (page view controller, per-page
     // overlays), so re-apply the filter whenever layout runs.
@@ -258,6 +274,17 @@ using namespace facebook::react;
         _canvasView.scrollEnabled = NO;
         _canvasView.minimumZoomScale = 1;
         _canvasView.maximumZoomScale = 1;
+        _canvasView.bouncesZoom = NO;
+        _canvasView.pinchGestureRecognizer.enabled = NO;
+        _canvasView.showsVerticalScrollIndicator = NO;
+        _canvasView.showsHorizontalScrollIndicator = NO;
+        _canvasHost = [[UIView alloc] initWithFrame:frame];
+        _canvasHost.backgroundColor = [UIColor clearColor];
+        _canvasHost.opaque = NO;
+        [_canvasHost addSubview:_canvasView];
+        _canvasZoom = 1;
+        _appliedZoom = 0;
+        _appliedVisible = CGRectNull;
         _pencilKitCoordinator = [[PencilKitCoordinator alloc] init];
         _pencilKitCoordinator.delegate = self;
         if (@available(iOS 16.0, *)) {
@@ -297,6 +324,8 @@ using namespace facebook::react;
 - (void)didMoveToWindow
 {
     [super didMoveToWindow];
+    [self updateViewportLink];
+    [self syncCanvasViewport];
     [self loadCanvasDrawingIfReady];
     const auto &props = *std::static_pointer_cast<PdfAnnotationViewProps const>(_props);
     if (props.canvasMode) {
@@ -376,7 +405,7 @@ using namespace facebook::react;
 
     const auto &props = *std::static_pointer_cast<PdfAnnotationViewProps const>(_props);
     if (props.canvasMode) {
-        CGPoint touchLocation = [sender locationInView:_canvasView];
+        CGPoint touchLocation = [sender locationInView:_canvasHost];
         PdfAnnotationViewEventEmitter::OnTap event = PdfAnnotationViewEventEmitter::OnTap{touchLocation.x, touchLocation.y};
         if (_eventEmitter != nullptr) {
            std::dynamic_pointer_cast<const PdfAnnotationViewEventEmitter>(_eventEmitter)
@@ -486,7 +515,9 @@ using namespace facebook::react;
 - (void)updateCanvasMode:(bool)isCanvasMode {
     const auto &props = *std::static_pointer_cast<PdfAnnotationViewProps const>(_props);
     if (isCanvasMode) {
-        self.contentView = _canvasView;
+        self.contentView = _canvasHost;
+        [self syncCanvasViewport];
+        [self updateViewportLink];
         [self applyCanvasDrawingPolicy:props.drawWithFinger];
         [self updateCanvasToolPickerVisibility:props.iosToolPickerVisible];
         if (_eventEmitter != nullptr) {
@@ -497,7 +528,94 @@ using namespace facebook::react;
         }
     } else {
         self.contentView = _view;
+        [self updateViewportLink];
     }
+}
+
+#pragma mark - Canvas viewport
+
+// Follows the host across the screen while it is in a window: nothing tells a
+// view that an ancestor's transform changed, so look once a frame.
+- (void)updateViewportLink {
+    const auto &props = *std::static_pointer_cast<PdfAnnotationViewProps const>(_props);
+    BOOL wanted = props.canvasMode && self.window != nil;
+    if (wanted && !_viewportLink) {
+        _viewportLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(viewportTick:)];
+        [_viewportLink addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
+    } else if (!wanted && _viewportLink) {
+        [_viewportLink invalidate];
+        _viewportLink = nil;
+    }
+}
+
+- (void)viewportTick:(CADisplayLink *)link {
+    [self syncCanvasViewport];
+}
+
+// Lays the canvas view over the visible part of the host. Content
+// coordinates (where ink is stored) are host coordinates: with the canvas
+// zoomed to z, shown at 1/z and scrolled to visible.origin * z, a content
+// point c lands on host point c. z tracks the host's scale on screen, so
+// PencilKit renders ink at screen resolution whatever the table's zoom, into
+// buffers no larger than the screen.
+- (void)syncCanvasViewport {
+    const auto &props = *std::static_pointer_cast<PdfAnnotationViewProps const>(_props);
+    if (!props.canvasMode || !self.window || _canvasView.superview != _canvasHost) return;
+    // Never move the canvas under a stroke in progress. (Asked of the
+    // recogniser rather than tracked from the delegate callbacks: a missed
+    // "ended" would leave the ink stranded while the table moves on.)
+    UIGestureRecognizerState drawing = _canvasView.drawingGestureRecognizer.state;
+    if (drawing == UIGestureRecognizerStateBegan || drawing == UIGestureRecognizerStateChanged) return;
+    CGRect host = _canvasHost.bounds;
+    if (CGRectIsEmpty(host)) return;
+    CGRect visible = CGRectIntersection(CGRectIntegral([_canvasHost convertRect:self.window.bounds fromView:nil]), host);
+    if (CGRectIsNull(visible) || visible.size.width < 1 || visible.size.height < 1) return;
+
+    CGRect probe = [_canvasHost convertRect:CGRectMake(0, 0, 100, 100) toView:nil];
+    CGFloat scale = sqrt(fabs(probe.size.width * probe.size.height)) / 100.0;
+    if (!isfinite(scale) || scale <= 0) scale = 1;
+    scale = MAX(0.1, MIN(8.0, scale));
+    CFTimeInterval now = CACurrentMediaTime();
+    if (fabs(scale - _seenHostScale) > 0.001 * scale) {
+        _seenHostScale = scale;
+        _hostScaleChangedAt = now;
+    }
+    // Re-rendering at a new zoom is the costly part: wait for a pinch to
+    // settle, unless the canvas has drifted far from screen resolution.
+    CGFloat drift = _canvasZoom / scale;
+    BOOL settled = now - _hostScaleChangedAt > 0.2;
+    if (_appliedZoom == 0 || (settled && fabs(drift - 1) > 0.01) || drift > 1.6 || drift < 0.4) {
+        _canvasZoom = scale;
+    }
+    CGFloat z = _canvasZoom;
+    if (z == _appliedZoom && CGRectEqualToRect(visible, _appliedVisible)
+        && CGSizeEqualToSize(_canvasView.contentSize, CGSizeMake(host.size.width * z, host.size.height * z))) return;
+
+    _applyingViewport = YES;
+    if (fabs(_canvasView.zoomScale - z) > 0.0001) {
+        // Open the range just far enough to reach z, then close it again:
+        // a scroll view whose minimum and maximum differ switches its own
+        // pinch recogniser back on, and that swallowed the two-finger
+        // gestures React Native zooms the table with.
+        _canvasView.minimumZoomScale = MIN(z, _canvasView.minimumZoomScale);
+        _canvasView.maximumZoomScale = MAX(z, _canvasView.maximumZoomScale);
+        _canvasView.zoomScale = z;
+        _canvasView.minimumZoomScale = z;
+        _canvasView.maximumZoomScale = z;
+    }
+    if (_canvasView.pinchGestureRecognizer.enabled) _canvasView.pinchGestureRecognizer.enabled = NO;
+    CGSize contentSize = CGSizeMake(host.size.width * z, host.size.height * z);
+    if (!CGSizeEqualToSize(_canvasView.contentSize, contentSize)) _canvasView.contentSize = contentSize;
+    _wantedCanvasOffset = CGPointMake(visible.origin.x * z, visible.origin.y * z);
+    _canvasView.transform = CGAffineTransformMakeScale(1 / z, 1 / z);
+    _canvasView.bounds = CGRectMake(_wantedCanvasOffset.x, _wantedCanvasOffset.y,
+                                    ceil(visible.size.width * z), ceil(visible.size.height * z));
+    // The view's on-host size is bounds / z; pin its top-left to the visible rect's.
+    _canvasView.center = CGPointMake(visible.origin.x + _canvasView.bounds.size.width / z / 2,
+                                     visible.origin.y + _canvasView.bounds.size.height / z / 2);
+    _applyingViewport = NO;
+    _appliedZoom = z;
+    _appliedVisible = visible;
 }
 
 // PencilKit renders ink in tiles and only re-renders the ones whose strokes
@@ -741,7 +859,7 @@ using namespace facebook::react;
             [self retireCurrentDocument];
             _view.document = nil;
         }
-        if (self.contentView != _canvasView) {
+        if (self.contentView != _canvasHost) {
             [self updateCanvasMode:true];
         }
         // Reload ink whenever the canvas doesn't hold this file's drawing —
@@ -886,8 +1004,13 @@ using namespace facebook::react;
 // offset from the board underneath until a later layout pass reset it. In
 // canvas mode the canvas is exactly the view's size, so pin it at the origin.
 - (void)scrollViewDidScroll:(UIScrollView *)scrollView {
-    if (scrollView == _canvasView && !CGPointEqualToPoint(scrollView.contentOffset, CGPointZero)) {
-        scrollView.contentOffset = CGPointZero;
+    // The canvas scrolls only where syncCanvasViewport puts it; anything else
+    // (UIKit making room for the tool picker, say) is put back.
+    if (scrollView == _canvasView && !_applyingViewport && _appliedZoom > 0
+        && !CGPointEqualToPoint(scrollView.contentOffset, _wantedCanvasOffset)) {
+        _applyingViewport = YES;
+        scrollView.contentOffset = _wantedCanvasOffset;
+        _applyingViewport = NO;
     }
 }
 

@@ -19,54 +19,54 @@ namespace {
 
 // --- Size gate: marks in roll-and-write boxes (an X or tick in a 10 pt box)
 // must never be "recognised", so anything small is left alone.
-const double kMinPathLengthPt = 36.0;   // total ink length
-const double kMinDiagonalPt = 24.0;     // bounding-box diagonal
+const double kMinPathLengthPt = 24.0;   // total ink length
+const double kMinDiagonalPt = 16.0;     // bounding-box diagonal
 
 // --- Straight line
-const double kLineMinLengthPt = 30.0;
-const double kLineMaxLengthRatio = 1.10;   // path length / chord
-const double kLineMaxDeviation = 0.055;    // furthest point from the chord, / chord
-const double kLineRmsDeviation = 0.030;    // rms distance from the chord, / chord
+const double kLineMinLengthPt = 20.0;
+const double kLineMaxLengthRatio = 1.30;   // path length / chord
+const double kLineMaxDeviation = 0.130;    // furthest point from the chord, / chord
+const double kLineRmsDeviation = 0.075;    // rms distance from the chord, / chord
 
 // --- Arrow: a straight shaft, then a two-sided head drawn back from the tip
-const double kArrowMinShaftPt = 30.0;
-const double kArrowShaftLengthRatio = 1.08;   // shaft path / shaft chord
-const double kArrowShaftDeviation = 0.06;     // / shaft length
-const double kArrowHeadMinPath = 0.20;        // head ink, / shaft length
-const double kArrowHeadMaxPath = 1.80;
-const double kArrowBarbMinLength = 0.10;      // / shaft length
-const double kArrowBarbMaxLength = 0.60;
-const double kArrowBarbMinSide = 0.05;        // each barb's reach to its side, / shaft
-const double kArrowBarbBalance = 0.40;        // shorter barb / longer barb
-const double kArrowBarbMinAngle = 15.0;       // degrees back from the shaft
-const double kArrowBarbMaxAngle = 75.0;
-const double kArrowOvershoot = 0.10;          // head may pass the tip by this, / shaft
-const double kArrowHeadFit = 0.30;            // head ink to ideal head, / barb length
-const double kArrowEndAtBarb = 0.35;          // stroke must end at a barb tip, / barb length
+const double kArrowMinShaftPt = 24.0;
+const double kArrowShaftLengthRatio = 1.20;   // shaft path / shaft chord
+const double kArrowShaftDeviation = 0.11;     // / shaft length
+const double kArrowHeadMinPath = 0.12;        // head ink, / shaft length
+const double kArrowHeadMaxPath = 2.40;
+const double kArrowBarbMinLength = 0.06;      // / shaft length
+const double kArrowBarbMaxLength = 0.80;
+const double kArrowBarbMinSide = 0.03;        // each barb's reach to its side, / shaft
+const double kArrowBarbBalance = 0.25;        // shorter barb / longer barb
+const double kArrowBarbMinAngle = 10.0;       // degrees back from the shaft
+const double kArrowBarbMaxAngle = 85.0;
+const double kArrowOvershoot = 0.18;          // head may pass the tip by this, / shaft
+const double kArrowHeadFit = 0.50;            // head ink to ideal head, / barb length
+const double kArrowEndAtBarb = 0.55;          // stroke must end at a barb tip, / barb length
 const double kArrowCleanMinAngle = 22.0;      // clean head is drawn within these
 const double kArrowCleanMaxAngle = 42.0;
 
 // --- Closed shapes (ellipse, rectangle, triangle)
-const double kClosedRawGap = 0.20;        // start-end gap / path length, before trimming
-const double kClosedGap = 0.12;           // same, after trimming the overlap
-const double kClosedMinKept = 0.75;       // trimming may not discard more than 25 %
-const double kClosedMinTurn = 1.5;        // total turning, in units of pi (one loop = 2)
-const double kClosedMaxTurn = 2.5;
-const double kClosedMinConvexity = 0.85;  // enclosed area / convex hull area
+const double kClosedRawGap = 0.40;        // start-end gap / path length, before trimming
+const double kClosedGap = 0.30;           // same, after trimming the overlap
+const double kClosedMinKept = 0.60;       // trimming may not discard more than 25 %
+const double kClosedMinTurn = 1.25;        // total turning, in units of pi (one loop = 2)
+const double kClosedMaxTurn = 3.0;
+const double kClosedMinConvexity = 0.68;  // enclosed area / convex hull area
 
-const double kEllipseRms = 0.060;         // rms of |r - 1| on the unit ellipse
-const double kEllipseMax = 0.150;
-const double kEllipseMinAspect = 0.20;    // minor / major
-const double kEllipseCircleAspect = 0.90; // rounder than this becomes a circle
-const double kEllipseAxisSnapDeg = 8.0;   // nearly upright ellipses become upright
+const double kEllipseRms = 0.140;         // rms of |r - 1| on the unit ellipse
+const double kEllipseMax = 0.340;
+const double kEllipseMinAspect = 0.15;    // minor / major
+const double kEllipseCircleAspect = 0.72; // rounder than this becomes a circle
+const double kEllipseAxisSnapDeg = 20.0;   // nearly upright ellipses become upright
 
-const double kPolygonRms = 0.040;         // rms distance to the outline / shape size
-const double kPolygonMax = 0.100;
-const double kRectMinAspect = 0.12;       // short side / long side
-const double kRectSideAngleDeg = 12.0;    // each side vs. the rectangle's axes
-const double kRectAxisSnapDeg = 6.0;      // nearly upright rectangles become upright
-const double kRectSquareTolerance = 0.10; // sides this close become a square
-const double kTriangleMinAngleDeg = 20.0;
+const double kPolygonRms = 0.090;         // rms distance to the outline / shape size
+const double kPolygonMax = 0.220;
+const double kRectMinAspect = 0.08;       // short side / long side
+const double kRectSideAngleDeg = 26.0;    // each side vs. the rectangle's axes
+const double kRectAxisSnapDeg = 12.0;      // nearly upright rectangles become upright
+const double kRectSquareTolerance = 0.18; // sides this close become a square
+const double kTriangleMinAngleDeg = 14.0;
 
 // --- Handwriting clean-up
 const double kSmoothMinLengthPt = 8.0;     // dots and ticks shorter than this are untouched
@@ -255,10 +255,15 @@ bool matchLine(const std::vector<Vec> &p, double total, double unit, Shape *out)
 bool matchArrow(const std::vector<Vec> &p, double total, double unit, Shape *out) {
     int n = (int)p.size();
     Vec tail = p.front();
+    // A head drawn tip > barb > tip passes the tip twice, and the second
+    // pass is as often the further one by a hair; counting the first barb
+    // into the shaft made such arrows fail. So: the first time the stroke
+    // gets (all but) as far out as it ever does, followed to its local peak.
+    double reach = 0;
+    for (int i = 1; i < n; i++) reach = std::max(reach, dist(tail, p[i]));
     int tipIndex = 0;
-    for (int i = 1; i < n; i++) {
-        if (dist(tail, p[i]) > dist(tail, p[tipIndex])) tipIndex = i;
-    }
+    while (tipIndex < n - 1 && dist(tail, p[tipIndex]) < 0.97 * reach) tipIndex++;
+    while (tipIndex < n - 1 && dist(tail, p[tipIndex + 1]) > dist(tail, p[tipIndex])) tipIndex++;
     Vec tip = p[tipIndex];
     double shaft = dist(tail, tip);
     if (shaft < kArrowMinShaftPt * unit) return false;
@@ -510,9 +515,12 @@ Candidate fitRectangle(const std::vector<Vec> &loop, const std::vector<Vec> &hul
     for (int k = 0; k < 4; k++) {
         if (votes[k] && angleDifference(sideAngle[k], theta, kPi / 2) > radians(kRectSideAngleDeg)) return c;
     }
-    if (angleDifference(theta, 0, kPi / 2) < radians(kRectAxisSnapDeg)) theta = 0;
+    // The fit is judged in the frame the box was drawn in; a nearly upright
+    // box is stood upright afterwards (step 4), so the wider snap does not
+    // count the tilt against it.
+    bool upright = angleDifference(theta, 0, kPi / 2) < radians(kRectAxisSnapDeg);
 
-    // 3. Side positions in the final frame.
+    // 3. Side positions in the drawn frame.
     Frame f = frameFor(theta);
     double sum[4] = {0, 0, 0, 0};
     int count[4] = {0, 0, 0, 0};
@@ -543,10 +551,15 @@ Candidate fitRectangle(const std::vector<Vec> &loop, const std::vector<Vec> &hul
     double size = std::max(shortSide, 0.3 * longSide);
     c.score = fitScore(std::sqrt(sumSq / loop.size()) / size, maxError / size, kPolygonRms, kPolygonMax);
 
-    if (longSide - shortSide <= kRectSquareTolerance * longSide) {
-        double centerU = (loU + hiU) / 2, centerV = (loV + hiV) / 2, half = (width + height) / 4;
-        poly = {corner(centerU - half, centerV - half), corner(centerU + half, centerV - half),
-                corner(centerU + half, centerV + half), corner(centerU - half, centerV + half)};
+    // 4. The clean box: about the drawn one's centre, upright if it nearly
+    // was, square if its sides nearly matched.
+    double halfU = width / 2, halfV = height / 2;
+    if (longSide - shortSide <= kRectSquareTolerance * longSide) halfU = halfV = (width + height) / 4;
+    if (upright || halfU == halfV) {
+        Vec center = corner((loU + hiU) / 2, (loV + hiV) / 2);
+        Frame g = upright ? frameFor(0) : f;
+        poly = {center - g.u * halfU - g.v * halfV, center + g.u * halfU - g.v * halfV,
+                center + g.u * halfU + g.v * halfV, center - g.u * halfU + g.v * halfV};
     }
     orderLikeStroke(poly, loop[0], area >= 0 ? 1 : -1);
     c.shape.kind = ShapeKind::Rectangle;
