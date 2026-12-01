@@ -693,14 +693,21 @@ bool matchClosedShape(const std::vector<Vec> &p, double total, Shape *out) {
     bool gapTooWide = loopLength <= 0 || dist(loop.front(), loop.back()) > kPolygonMaxGap * loopLength;
 
     Candidate best;
-    if (corners <= kEllipseMaxCorners) {
+    if (corners <= kEllipseMaxCorners + 1) {
         Candidate ellipse = fitEllipse(loop, area);
         double width = 2 * std::min(ellipse.shape.radiusA, ellipse.shape.radiusB);
         if (dist(loop.front(), loop.back()) <= kEllipseMaxGap * width) best = ellipse;
     }
-    if (!gapTooWide) {
+    // A box or triangle has corners. (The one the stroke starts and ends on
+    // is not counted: there is no path either side of it to measure a turn.)
+    // A long flat oval drawn round a line of text hugs its bounding box
+    // closely enough to pass as a rectangle, but turns sharply only at its
+    // two ends: so a box needs three corners found, a triangle two.
+    if (!gapTooWide && corners >= 3) {
         Candidate rectangle = fitRectangle(loop, hull, area);
         if (rectangle.score < best.score) best = rectangle;
+    }
+    if (!gapTooWide && corners >= 2) {
         Candidate triangle = fitTriangle(loop, hull, area);
         if (triangle.score < best.score) best = triangle;
     }
